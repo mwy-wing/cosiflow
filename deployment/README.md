@@ -54,6 +54,44 @@ the explicit selected context, and the shared PVC root mounted locally at
 `kubernetes.shared_path`. This local path must expose the **same filesystem as
 the PVC**, not an unrelated directory. Offline commands can run on a workstation.
 
+## Optional libraries and runtime settings
+
+For Kubernetes or Compose, list trusted Git repositories under
+`application.repositories`. The list is optional. For example, merge these
+fields into the existing site configuration to use BEARS and SDC.
+
+```yaml
+application:
+  image: cosiflow-cluster:1.0.0-2
+  public_url: https://cosiflow.example.test/
+  versions: /path/to/COSI/Configurations/environmentRepositories
+  repositories:
+    - name: bears
+      env: /path/to/COSI/Configurations/environmentBEARS
+    - name: sdc
+      env: /path/to/COSI/Configurations/environmentSDCTools
+```
+
+`versions` names the file with each repository's Git address and pinned
+version. For a repository named `bears`, these are `COSI_BEARS_REPOSITORY` and `COSI_BEARS_REPOSITORY_VERSION`, a Git tag or branch such as `2026.12.28.Release`. 
+Prefer tags, since a branch moves. 
+
+A repository's optional `env` file holds the settings it needs in the containers.
+Give both files as absolute paths. The CLI reads their `export NAME=value` lines
+
+Only `build` reads the `versions` file. It clones each version into the base
+image (`env/Dockerfile.airflow`), so Compose and Kubernetes get the same code.
+
+Git runs as the user running the CLI, so that user needs read access to each 
+repository, for example a read-only GitLab deploy key. Rebuild after changing a 
+pin, with a new image tag on Kubernetes, where the image also records each version
+in the label `org.cosi.<name>.version`. 
+
+Each repository lands in `/home/gamma/repositories/<name>`, and the containers
+add these directories to `PYTHONPATH` in list order. An `env` file can point the
+containers at a path inside a repository, for example
+`export COSI_SDC_TOOLS_DIR=/home/gamma/repositories/sdc/Tools`.
+
 ## Test 1: offline configuration and rendering
 
 Choose **one** example, copy it outside the checkout, and edit it:

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deployment'))
-from config import load_site
+from config import load_site, read_env_file
 from bundle import compose_bundle, kubernetes_bundle, write_bundle
 import yaml
 loader = importlib.machinery.SourceFileLoader('cosiflowctl', str(ROOT / 'deployment/cosiflowctl'))
@@ -102,6 +102,67 @@ class DeploymentTests(unittest.TestCase):
             after=kubernetes_bundle(s)
             self.assertNotEqual(before['init.json']['items'][0]['metadata']['name'],after['init.json']['items'][0]['metadata']['name'])
             self.assertNotEqual(before['runtime.json']['items'][0]['spec']['template']['metadata'],after['runtime.json']['items'][0]['spec']['template']['metadata'])
+
+    # read_env_file reads the three export forms
+    def test_env_file_is_read_without_running_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'settings'
+            f.write_text('# comment\n\nexport A=one\nexport B="two"\nexport C="${C:-/default}"\n')
+            self.assertEqual(read_env_file(f), {'A': 'one', 'B': 'two', 'C': '/default'})
+
+    # Each repo's folder goes on PYTHONPATH and its env settings reach the containers,
+    # on Kubernetes (the ConfigMap) and Compose (each Airflow service)
+    def test_repositories_reach_the_containers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'environmentBEARS'
+            f.write_text('export COSI_BEARS_HOST=bears.example.test\n')
+            folders = '/home/gamma/repositories/bears:/home/gamma/repositories/sdc'
+            cluster, local = deepcopy(self.cluster), deepcopy(self.local)
+            for site in [cluster, local]:
+                site['application'].update(versions='/environmentRepositories',
+                                           repositories=[dict(name='bears', env=str(f)), dict(name='sdc')])
+            runtime = next(x for x in kubernetes_bundle(cluster)['bootstrap.json']['items']
+                           if x['metadata']['name'] == 'cosiflow-runtime')['data']
+            self.assertEqual(runtime['PYTHONPATH'], '/home/gamma/airflow/modules:/home/gamma/airflow/callbacks:' + folders)
+            self.assertEqual(runtime['COSI_BEARS_HOST'], 'bears.example.test')
+
+    # site.yaml is rejected for a bad repo name, an unknown key, or no versions file
+    def test_repository_validation(self):
+        for change in [dict(repositories=[dict(name='bears-client')], versions='/v'),
+                       dict(repositories=[dict(name='bears', path='/checkout')], versions='/v'),
+                       dict(repositories=[dict(name='bears')])]:
+            site = deepcopy(self.cluster)
+            site['application'].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.load_modified(site)
+
+    # build clones each repo at its pinned tag or branch
+    def test_build_clones_each_pinned_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            versions = folder / 'environmentRepositories'
+            lines = []
+            # A local repo stands in for GitLab: commit "first", tag it v1.0, then commit "second"
+            for name, ref in [('bears', 'v1.0'), ('sdc', 'main')]:
+                remote = folder / name
+                git = ['git', '-C', str(remote), '-c', 'user.name=test', '-c', 'user.email=test@example.test']
+                subprocess.run(['git', 'init', '--quiet', '-b', 'main', str(remote)], check=True)
+                (remote / 'code.py').write_text('first')
+                subprocess.run(git + ['add', 'code.py'], check=True)
+                subprocess.run(git + ['commit', '-qm', 'first'], check=True)
+                subprocess.run(git + ['tag', '-a', '-m', 'release', 'v1.0'], check=True)
+                (remote / 'code.py').write_text('second')
+                subprocess.run(git + ['commit', '-qam', 'second'], check=True)
+                lines += [f'export COSI_{name.upper()}_REPOSITORY="file://{remote}"',
+                          f'export COSI_{name.upper()}_REPOSITORY_VERSION="{ref}"']
+            versions.write_text('\n'.join(lines) + '\n')
+            site = deepcopy(self.cluster)
+            site['application'].update(versions=str(versions), repositories=[dict(name='bears'), dict(name='sdc')])
+            options = cli.repository_build_options(self.load_modified(site), folder)
+            self.assertEqual(options[:2], ['--build-context', f'repositories={folder / "repositories"}'])
+            self.assertIn('org.cosi.bears.version=v1.0', options)
+            self.assertEqual((folder / 'repositories/bears/code.py').read_text(), 'first')
+            self.assertEqual((folder / 'repositories/sdc/code.py').read_text(), 'second')
 
     def test_compose_has_isolated_paths_no_fixed_container_names_no_kafka_worker(self):
         bundle=compose_bundle(self.local);services=bundle['compose.json']['services']

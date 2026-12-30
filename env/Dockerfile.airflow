@@ -3,6 +3,10 @@
 #  Base: OracleLinux 8 | Works on amd64 and arm64
 # =============================================================================
 
+# Empty stage for builds without cosiflowctl. cosiflowctl always replaces it
+# with its folder of cloned repos
+FROM scratch AS repositories
+
 FROM alpine/git AS gcn-schema
 
 ARG GCN_SCHEMA_REF=478395f5a5ff575b0519b0c54491f3365d1d0aac
@@ -150,6 +154,9 @@ ENV AIRFLOW_HOME=${HOME}/airflow
 USER root
 RUN chmod +x /home/gamma/entrypoint-airflow.sh
 USER gamma
+
+# Copy the pinned repositories from application.repositories, e.g. BEARS
+COPY --chown=${UID}:${GID} --from=repositories / /home/gamma/repositories/
 
 WORKDIR /home/gamma/workspace
 

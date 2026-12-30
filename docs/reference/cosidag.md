@@ -444,15 +444,16 @@ for precedence, affinity and configuration examples.
 
 ## BEARS task messages
 
-Beside email, every COSIDAG task sends a generic BEARS failure alert after its
-final attempt, for example
-`[ERROR]:[COSIFLOW]:TASK_FAILED: dag=...; task=...; run=...; try=...; reason=...; log=...`.
+When BEARS is enabled, the default task failure callback sends an alert
+after the final attempt. Messages look like this:
+`[LEVEL]:[<dag>]:[<task>]:[<run_id>]: log=http://.../grid?...&tab=logs`.
 
-Pipelines own their success or summary messages. Call `send_bears_message`
-from a final task, using the pipeline's own source and event names:
+Example:
+`[ERROR]:[cosidag_backend]:[nuclearizer_l0_to_l2]:[<run_id>]: log=http://.../grid?...&tab=logs`.
 
 ```python
-from bears_notifications import send_bears_message  # type: ignore
+from bears_notifications import send_bears_message
 
-send_bears_message("INFO", "BACKEND_COMPLETE", f"input={l0}; l2_files={n}", source="BACKEND")
+send_bears_message("INFO", "cosidag_backend", f"GCT L2 files completed for run {run_id}")
+# sends: [INFO]:[cosidag_backend]:GCT L2 files completed for run manual__2026-12-28T10:00:00+00:00
 ```

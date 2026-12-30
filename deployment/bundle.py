@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import yaml
-from config import ROOT, runtime_root
+from config import ROOT, read_env_file, runtime_root
 
 spec = importlib.util.spec_from_file_location('cosiflow_cluster_renderer', ROOT / 'deployment/kubernetes/render.py')
 renderer = importlib.util.module_from_spec(spec)
@@ -46,6 +46,21 @@ def _job_name(job):
     return job
 
 
+# Adds each repo in application.repositories to the containers
+# Input:  site: the settings loaded from site.yaml
+#         environment: the container settings to add to
+def add_repositories(site, environment):
+    for repo in site['application'].get('repositories', []):
+        # Add the repository folder to the end of PYTHONPATH so Python can import it
+        folder = '/home/gamma/repositories/' + repo['name']
+        environment['PYTHONPATH'] = environment['PYTHONPATH'] + ':' + folder if environment.get('PYTHONPATH') else folder
+        if 'env' in repo:
+            for name, value in read_env_file(repo['env']).items():
+                if name in environment:
+                    raise ValueError(f'{name} in {repo["name"]} env already exists in the COSIflow settings')
+                environment[name] = value
+
+
 def kubernetes_bundle(site):
     legacy = renderer.render(cluster_site(site))
     k = site['kubernetes']
@@ -60,6 +75,7 @@ def kubernetes_bundle(site):
     files = next(o for o in legacy['bootstrap.json'] if o['metadata']['name'] == 'cosiflow-files')
     template = json.loads(files['data']['pod_template.yaml'])
     template['spec']['nodeSelector'] = k.get('workers', {}).get('node_selector', {})
+    add_repositories(site, config['data'])
     files['data']['pod_template.yaml'] = json.dumps(template)
     checksum = hashlib.sha256(json.dumps([config['data'], files['data']], sort_keys=True).encode()).hexdigest()
     for deployment in legacy['runtime.json']:
@@ -102,6 +118,8 @@ def compose_bundle(site):
                 service['build']['args'].update(UID=str(site['runtime']['uid']), GID=str(site['runtime']['gid']))
         if name.startswith('airflow-'):
             service['image'] = site['application']['image']
+            if 'build' in service:
+                service['build']['additional_contexts'] = {'repositories': './repositories'}
             volumes = []
             for sub, target in renderer.MOUNTS.items():
                 # Explicit installer runs in a one-shot scheduler container;
@@ -113,8 +131,10 @@ def compose_bundle(site):
                         f'{ROOT / "env/hot_load_module.sh"}:/home/gamma/hot_load_module.sh:ro',
                         f'{root / "task-execution.json"}:/opt/cosiflow/task-execution.json:ro']
             service['volumes'] = volumes
-            env = service['environment']
+            # Give each service its own copy
+            env = service['environment'] = dict(service['environment'])
             env.update(AIRFLOW__CORE__EXECUTOR='LocalExecutor', COSIFLOW_TASK_EXECUTION_FILE='/opt/cosiflow/task-execution.json')
+            add_repositories(site, env)
             env.update(POSTGRES_HOST='postgres', POSTGRES_PORT='5432',
                        POSTGRES_USER=site['services']['metadata_database']['user'], POSTGRES_DB=site['services']['metadata_database']['database'])
             if name != 'airflow-init':
@@ -148,6 +168,8 @@ def write_bundle(site, output):
     output.mkdir(parents=True, exist_ok=False)
     for name, document in artifacts.items():
         (output / name).write_text(json.dumps(document, indent=2) + '\n')
+    if site['deployment']['mode'] == 'compose':
+        (output / 'repositories').mkdir()
     # No site secrets are loaded or serialized into the bundle.
     (output / 'site.resolved.json').write_text(json.dumps(site, indent=2) + '\n')
     return output

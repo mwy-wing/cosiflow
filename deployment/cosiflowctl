@@ -11,7 +11,7 @@ import tempfile
 
 try:
     import yaml
-    from config import ROOT, load_site, runtime_root
+    from config import ROOT, load_site, read_env_file, runtime_root
     from bundle import write_bundle
 except ModuleNotFoundError as exc:
     raise SystemExit('Install deployment dependencies: python3 -m pip install -r deployment/requirements.txt') from exc
@@ -47,6 +47,47 @@ def verify_sources(site):
         config = (dest / m['config']).resolve()
         if not config.is_relative_to(dest.resolve()) or not config.is_file():
             raise ValueError(f'Module {m["name"]} configuration is missing or escapes its checkout')
+
+
+# Input:  site: the settings loaded from site.yaml
+#         folder: a temp folder to put the cloned repos in
+# Output: options to use in docker build
+# Clones each repo in application.repositories at its pinned version, so docker
+# build can copy them into the image.
+def repository_build_options(site, folder):
+
+    repo_folder = folder / 'repositories'
+    repo_folder.mkdir(exist_ok=True)
+    options = ['--build-context', f'repositories={repo_folder}']
+
+    # get repo from site.yaml
+    repositories = site['application'].get('repositories', [])
+    if not repositories:
+        return options
+
+    # get versions info (path and version) from site.yaml
+    versions = read_env_file(site['application']['versions'])
+
+    for repo in repositories:
+        name = repo['name']
+        path = f'COSI_{name.upper()}_REPOSITORY'
+        version = f'COSI_{name.upper()}_REPOSITORY_VERSION'
+
+        # Get the repo at the pinned versions (from the versions file)
+        if not versions.get(path) or not versions.get(version):
+            raise ValueError(f'Repo {name}: {path} or {version} is not set in the versions file')
+        url = versions[path]
+        ref = versions[version]
+        dest = repo_folder / name
+
+        # Clone only the pinned tag or branch
+        try:
+            run(['git', 'clone', '--depth', '1', '--branch', ref, url, str(dest)])
+        except subprocess.CalledProcessError:
+            raise ValueError(f'Repo {name}: cannot clone {ref} from {url}')
+
+        options += ['--label', f'org.cosi.{name}.version={ref}']
+    return options
 
 
 def prepare(site):
@@ -226,11 +267,21 @@ def main(argv=None):
         mode = site['deployment']['mode']
         if args.command == 'build':
             if mode == 'compose':
+                # clone the BEARS repo
+                repository_build_options(site, out)
                 run(compose(site, out) + ['build', 'airflow-init', 'gcn-client'])
             else:
                 base = site['deployment']['name'] + '-base:build'
-                run(['docker', 'build', '-t', base, '--build-arg', f'UID={site["runtime"]["uid"]}', '--build-arg', f'GID={site["runtime"]["gid"]}', '-f', str(ROOT / 'env/Dockerfile.airflow'), str(ROOT / 'env')])
-                run(['docker', 'build', '-t', site['application']['image'], '--build-arg', 'COSIFLOW_BASE_IMAGE=' + base, '-f', str(ROOT / 'deployment/kubernetes/Dockerfile'), str(ROOT)])
+                # clone the BEARS repo
+                repositories = repository_build_options(site, Path(tmp))
+                run(['docker', 'build', '-t', base,
+                     '--build-arg', f'UID={site["runtime"]["uid"]}',
+                     '--build-arg', f'GID={site["runtime"]["gid"]}']
+                    + repositories
+                    + ['-f', str(ROOT / 'env/Dockerfile.airflow'), str(ROOT / 'env')])
+                run(['docker', 'build', '-t', site['application']['image'],
+                     '--build-arg', 'COSIFLOW_BASE_IMAGE=' + base,
+                     '-f', str(ROOT / 'deployment/kubernetes/Dockerfile'), str(ROOT)])
         elif args.command == 'deploy':
             deploy(site, out, args.install_modules)
         elif args.command == 'status':

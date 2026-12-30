@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import sys
 from urllib.parse import urlsplit
 
@@ -88,3 +89,18 @@ def load_site(filename):
 def runtime_root(site):
     mode = site['deployment']['mode']
     return Path(site[mode]['workspace' if mode == 'compose' else 'shared_path'])
+
+# Input:  environment filename
+# Output: settings as a dict of NAME: value.
+# Each line is expected to look like this:
+# export NAME=value, export NAME="value" or export NAME="${NAME:-default}"
+def read_env_file(filename):
+    values = {}
+    for number, line in enumerate(Path(filename).read_text().splitlines(), 1):
+        line = line.strip()
+        if line and not line.startswith('#'):
+            match = re.fullmatch(r'(?:export )?(\w+)="?(?:\$\{\1:-)?([^"$`\s}]*)\}?"?', line)
+            if not match:
+                raise ValueError(f'{filename}: cannot read line {number}')
+            values[match[1]] = match[2]
+    return values

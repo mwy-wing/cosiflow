@@ -71,13 +71,20 @@ rejected in favor of safe built-in bounds. Details are in
 
 ### BEARS task messages
 
-COSIDAG sends a `TASK_FAILED` message through the BEARS server whenever a task fails (after its final attempt), naming the failed step. Pipelines can send their own messages, such as a completion summary, with `send_bears_message` from `callbacks/bears_notifications.py`. BEARS routes and delivers the alert (email, SMS).
+With BEARS enabled, COSIDAG reports final task failures alongside the email
+callback. Pipelines can call `send_bears_message` for their own messages.
+BEARS handles delivery by email or SMS.
 
-Messages use the form
-`[LEVEL]:[SOURCE]:EVENT: ......` 
+Messages use `[LEVEL]:[SOURCE]:message`. A task failure looks like
+`[ERROR]:[<dag>]:[<task>]:[<run>]: log=<url>`.
 
-The SSL client is not bundled; point `COSIFLOW_BEARS_CLIENT_HOST_DIR` at a checkout that contains
-`bears.py`. Without it, or with `COSI_BEARS_ENABLED=false`, the callbacks do nothing.
+Airflow must be able to import `BEARSClient` from `bears`. When a client is
+missing, the callback logs a warning and skips delivery. On SDOC, the
+`Configurations/environmentBEARS` file supplies the BEARS setting.
+
+With the deployment CLI, list the client under `application.repositories`, with the settings file as its `env`. This works the same for Kubernetes and Compose:
+`cosiflowctl build` puts the client in the image, and the settings reach the
+containers. See the example in `deployment/README.md`. The settings are:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -86,7 +93,6 @@ The SSL client is not bundled; point `COSIFLOW_BEARS_CLIENT_HOST_DIR` at a check
 | `COSI_BEARS_PORT` | empty | BEARS server port |
 | `COSI_BEARS_CLIENT_ID` | empty | BEARS client ID |
 | `COSI_BEARS_FACILITY` | empty | BEARS facility |
-| `COSIFLOW_BEARS_CLIENT_HOST_DIR` | `./bears-client` (placeholder) | Host directory containing SSL's `bears.py` |
 
 ## Data paths
 
@@ -127,8 +133,8 @@ The base Compose file exposes only narrow paths:
 | Service | Read-only mounts | Read-write mounts |
 | --- | --- | --- |
 | `airflow-init` | plugins, modules, `airflow.cfg` | scientific data, Airflow logs |
-| `airflow-webserver` | managed Python environments, DAGs, dedicated module pool, plugins, pipeline, callbacks, modules, `airflow.cfg`, BEARS client | scientific data, Airflow logs |
-| `airflow-scheduler` | managed Python environments, DAGs, dedicated module pool, plugins, pipeline, callbacks, modules, `airflow.cfg`, BEARS client | scientific data, Airflow logs |
+| `airflow-webserver` | managed Python environments, DAGs, dedicated module pool, plugins, pipeline, callbacks, modules, `airflow.cfg` | scientific data, Airflow logs |
+| `airflow-scheduler` | managed Python environments, DAGs, dedicated module pool, plugins, pipeline, callbacks, modules, `airflow.cfg` | scientific data, Airflow logs |
 | `postgres` | none | PostgreSQL data |
 | `gcn-mysql` | none | GCN MySQL data |
 | `gcn-client`, `mailhog` | none | none |
